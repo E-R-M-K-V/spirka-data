@@ -1,9 +1,24 @@
 name: Nightly timetable
 
+# When it runs: GitHub's schedules are not exact (runs can be late, or skipped when GitHub is busy),
+# so there are several attempts each night, at odd minutes. The first one that runs builds today's
+# timetable; every later attempt sees it is already published and stops within seconds.
+# Times are UTC. Sofia is UTC+2 in winter, UTC+3 in summer, so all of these fall after midnight in Sofia.
+# "Run workflow" by hand always builds (the "force" box is ticked by default).
 on:
   schedule:
-    - cron: "30 0 * * *"     # 00:30 UTC = 02:30 in Sofia in winter, 03:30 in summer
-  workflow_dispatch:          # adds a "Run workflow" button for running it by hand
+    - cron: "7 22 * * *"      # 00:07 in Sofia (winter) / 01:07 (summer)
+    - cron: "43 22 * * *"     # 00:43 / 01:43
+    - cron: "19 23 * * *"     # 01:19 / 02:19
+    - cron: "37 0 * * *"      # 02:37 / 03:37
+    - cron: "53 1 * * *"      # 03:53 / 04:53
+    - cron: "29 3 * * *"      # 05:29 / 06:29
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even if today's timetable is already published"
+        type: boolean
+        default: true
 
 permissions:
   contents: write             # lets the job publish to the gh-pages branch
@@ -17,14 +32,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Already built today?
+        id: check
+        run: |
+          today=$(TZ=Europe/Sofia date +%Y%m%d)
+          owner="${GITHUB_REPOSITORY_OWNER,,}"; repo="${GITHUB_REPOSITORY#*/}"
+          built=$(curl -fsS "https://${owner}.github.io/${repo}/v1/index.json" \
+                  | python3 -c "import json,sys; print(json.load(sys.stdin)['built'])" 2>/dev/null || echo none)
+          if [ "$built" = "$today" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "Today's timetable ($built) is already published. Nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Published: $built, today: $today. Building."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v5
+        if: steps.check.outputs.skip != 'true'
 
       - name: Build and publish the timetable
+        if: steps.check.outputs.skip != 'true'
         env:
           REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
         run: bash scripts/nightly.sh
 
       - name: Note the run (keeps the nightly schedule active)
+        if: steps.check.outputs.skip != 'true'
         run: |
           date -u +"Last successful build: %Y-%m-%d %H:%M UTC" > last-build.txt
           git config user.name "spirka-bot"
